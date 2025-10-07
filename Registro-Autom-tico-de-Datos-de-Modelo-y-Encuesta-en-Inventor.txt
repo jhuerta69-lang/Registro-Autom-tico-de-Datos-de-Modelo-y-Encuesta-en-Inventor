@@ -1,0 +1,233 @@
+' Formulario → Excel (COM) o CSV (fallback)
+' Disposición vertical: Col A = etiqueta, Col B = respuesta
+' iProperties (Summary) se leen del MODELO si el activo es un Dibujo.
+
+Sub Main()
+
+    ' ---------- 1) FORM ----------
+    Dim frm As New System.Windows.Forms.Form()
+    With frm
+        .Text = "Encuesta rápida"
+        .FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog
+        .StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen
+        .MaximizeBox = False : .MinimizeBox = False
+        .Width = 540 : .Height = 320
+    End With
+
+    Dim lblYN1 As New System.Windows.Forms.Label() : lblYN1.Text = "¿El diseño está listo para liberación?" : lblYN1.AutoSize = True : lblYN1.Left = 20 : lblYN1.Top = 20
+    Dim chkYN1 As New System.Windows.Forms.CheckBox() : chkYN1.Text = "Sí / No" : chkYN1.AutoSize = True : chkYN1.Left = 25 : chkYN1.Top = 45
+
+    Dim lblYN2 As New System.Windows.Forms.Label() : lblYN2.Text = "¿Requiere validación en piso?" : lblYN2.AutoSize = True : lblYN2.Left = 20 : lblYN2.Top = 80
+    Dim chkYN2 As New System.Windows.Forms.CheckBox() : chkYN2.Text = "Sí / No" : chkYN2.AutoSize = True : chkYN2.Left = 25 : chkYN2.Top = 105
+
+    Dim lblOpen1 As New System.Windows.Forms.Label() : lblOpen1.Text = "Observaciones (abierto):" : lblOpen1.AutoSize = True : lblOpen1.Left = 270 : lblOpen1.Top = 20
+    Dim txtOpen1 As New System.Windows.Forms.TextBox() : txtOpen1.Left = 273 : txtOpen1.Top = 45 : txtOpen1.Width = 230
+
+    Dim lblOpen2 As New System.Windows.Forms.Label() : lblOpen2.Text = "Referencia/PO/Nota (abierto):" : lblOpen2.AutoSize = True : lblOpen2.Left = 270 : lblOpen2.Top = 80
+    Dim txtOpen2 As New System.Windows.Forms.TextBox() : txtOpen2.Left = 273 : txtOpen2.Top = 105 : txtOpen2.Width = 230
+
+    Dim btnOk As New System.Windows.Forms.Button() : btnOk.Text = "Aceptar" : btnOk.Left = 320 : btnOk.Top = 220 : btnOk.Width = 90 : btnOk.DialogResult = System.Windows.Forms.DialogResult.OK
+    Dim btnCancel As New System.Windows.Forms.Button() : btnCancel.Text = "Cancelar" : btnCancel.Left = 418 : btnCancel.Top = 220 : btnCancel.Width = 90 : btnCancel.DialogResult = System.Windows.Forms.DialogResult.Cancel
+
+    AddHandler btnOk.Click, Sub(sender As Object, e As System.EventArgs)
+        txtOpen1.Text = txtOpen1.Text.Trim()
+        txtOpen2.Text = txtOpen2.Text.Trim()
+    End Sub
+
+    frm.Controls.AddRange(New System.Windows.Forms.Control() {lblYN1, chkYN1, lblYN2, chkYN2, lblOpen1, txtOpen1, lblOpen2, txtOpen2, btnOk, btnCancel})
+    frm.AcceptButton = btnOk : frm.CancelButton = btnCancel
+
+    Dim dlg As System.Windows.Forms.DialogResult = frm.ShowDialog()
+    If dlg <> System.Windows.Forms.DialogResult.OK Then Exit Sub
+
+    Dim ansYN1 As String = If(chkYN1.Checked, "Sí", "No")
+    Dim ansYN2 As String = If(chkYN2.Checked, "Sí", "No")
+    Dim ansOpen1 As String = txtOpen1.Text
+    Dim ansOpen2 As String = txtOpen2.Text
+
+    ' ---------- 2) DOCS & IPROPS ----------
+    Dim activeDoc As Document = ThisApplication.ActiveDocument
+    Dim modelDoc As Document = GetSourceModelOrSelf(activeDoc)
+
+    Dim docName As String = System.IO.Path.GetFileNameWithoutExtension(activeDoc.FullFileName)
+    Dim docPath As String = activeDoc.FullFileName
+    Dim docType As String = activeDoc.DocumentType.ToString()
+
+    ' Summary del MODELO
+    Dim ip_Title As String = GetSummaryPropSafe(modelDoc, "Title")
+    Dim ip_Subject As String = GetSummaryPropSafe(modelDoc, "Subject")
+    Dim ip_Author As String = GetSummaryPropSafe(modelDoc, "Author")
+    Dim ip_Manager As String = GetSummaryPropSafe(modelDoc, "Manager")
+    Dim ip_Company As String = GetSummaryPropSafe(modelDoc, "Company")
+    Dim ip_Category As String = GetSummaryPropSafe(modelDoc, "Category")
+    Dim ip_Keywords As String = GetSummaryPropSafe(modelDoc, "Keywords")
+    Dim ip_Comments As String = GetSummaryPropSafe(modelDoc, "Comments")
+
+    ' Info de dibujo (si aplica)
+    Dim sheetName As String = ""
+    Dim sheetCount As String = ""
+    If activeDoc.DocumentType = DocumentTypeEnum.kDrawingDocumentObject Then
+        Dim d As DrawingDocument = CType(activeDoc, DrawingDocument)
+        sheetName = d.ActiveSheet.Name
+        sheetCount = d.Sheets.Count.ToString()
+    End If
+
+    ' Usuario Windows
+    Dim userName As String = ""
+    Try
+        Dim wn As Object = CreateObject("WScript.Network")
+        userName = CStr(wn.UserName)
+    Catch
+        userName = ""
+    End Try
+
+    ' ---------- 3) ETIQUETAS Y RESPUESTAS (vertical) ----------
+    Dim labels() As String = {
+        "Fecha/Hora",
+        "Usuario Windows",
+        "Tipo Documento (activo)",
+        "Nombre (activo)",
+        "Ruta Completa (activo)",
+        "Título (modelo)",
+        "Asunto (modelo)",
+        "Autor (modelo)",
+        "Supervisor/Manager (modelo)",
+        "Empresa (modelo)",
+        "Categoría (modelo)",
+        "Palabras clave (modelo)",
+        "Comentarios (modelo)",
+        "Hoja activa (si es Dibujo)",
+        "Total hojas (si es Dibujo)",
+        "¿Diseño listo para liberación?",
+        "¿Requiere validación en piso?",
+        "Observaciones (abierto)",
+        "Referencia/PO/Nota (abierto)"
+    }
+
+    Dim values() As String = {
+        Now.ToString("yyyy-MM-dd HH:mm:ss"),
+        userName,
+        docType,
+        docName,
+        docPath,
+        ip_Title,
+        ip_Subject,
+        ip_Author,
+        ip_Manager,
+        ip_Company,
+        ip_Category,
+        ip_Keywords,
+        ip_Comments,
+        sheetName,
+        sheetCount,
+        ansYN1,
+        ansYN2,
+        ansOpen1,
+        ansOpen2
+    }
+
+    ' ---------- 4) INTENTAR EXCEL; SI NO, CSV ----------
+    Dim savedOk As Boolean = False
+
+    Try
+        Dim xlApp As Object = CreateObject("Excel.Application")
+        Dim wb As Object = xlApp.Workbooks.Add()
+        Dim ws As Object = wb.Sheets(1)
+
+        ' Escribir verticalmente A/B
+        Dim i As Integer
+        For i = 0 To labels.Length - 1
+            ws.Cells(i + 1, 1).Value = labels(i)
+            ws.Cells(i + 1, 2).Value = values(i)
+        Next
+        ws.Range("A1:A" & labels.Length.ToString()).Font.Bold = True
+        ws.Columns("A:B").AutoFit()
+
+        Dim sfdX As New System.Windows.Forms.SaveFileDialog()
+        sfdX.Title = "Guardar resultados"
+        sfdX.Filter = "Excel Workbook (*.xlsx)|*.xlsx"
+        sfdX.FileName = docName & "_Encuesta.xlsx"
+
+        If sfdX.ShowDialog() = System.Windows.Forms.DialogResult.OK Then
+            wb.SaveAs(sfdX.FileName, 51) 'xlsx
+            savedOk = True
+            System.Windows.Forms.MessageBox.Show("Archivo guardado:" & vbCrLf & sfdX.FileName, "Listo", _
+                System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Information)
+        End If
+
+        Try : wb.Close(False) : Catch : End Try
+        Try : xlApp.Quit() : Catch : End Try
+        ws = Nothing : wb = Nothing : xlApp = Nothing
+    Catch
+        ' Fallback CSV
+    End Try
+
+    If Not savedOk Then
+        Dim sfd As New System.Windows.Forms.SaveFileDialog()
+        sfd.Title = "No se pudo automatizar Excel. Guardar como CSV"
+        sfd.Filter = "CSV (separado por comas)|*.csv"
+        sfd.FileName = docName & "_Encuesta.csv"
+
+        If sfd.ShowDialog() = System.Windows.Forms.DialogResult.OK Then
+            Try
+                Using sw As New System.IO.StreamWriter(sfd.FileName, False, System.Text.Encoding.UTF8)
+                    Dim i As Integer
+                    For i = 0 To labels.Length - 1
+                        sw.WriteLine(EscapeCsv(labels(i)) & "," & EscapeCsv(values(i)))
+                    Next
+                End Using
+                System.Windows.Forms.MessageBox.Show("CSV guardado:" & vbCrLf & sfd.FileName & vbCrLf & _
+                    "Ábrelo con Excel (verás Columna A = etiqueta, Columna B = valor).", "Listo", _
+                    System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Information)
+            Catch ex As Exception
+                System.Windows.Forms.MessageBox.Show("No se pudo guardar CSV: " & ex.Message, "Error", _
+                    System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Error)
+            End Try
+        Else
+            System.Windows.Forms.MessageBox.Show("Operación cancelada. No se guardó archivo.", "Cancelado", _
+                System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Exclamation)
+        End If
+    End If
+
+End Sub
+
+' ---------- Helpers ----------
+Function GetSourceModelOrSelf(activeDoc As Document) As Document
+    If activeDoc.DocumentType <> DocumentTypeEnum.kDrawingDocumentObject Then
+        Return activeDoc
+    End If
+    Try
+        Dim d As DrawingDocument = CType(activeDoc, DrawingDocument)
+        For Each s As Sheet In d.Sheets
+            For Each v As DrawingView In s.DrawingViews
+                Try
+                    Dim rd As Document = v.ReferencedDocumentDescriptor.ReferencedDocument
+                    If Not rd Is Nothing Then Return rd
+                Catch
+                End Try
+            Next
+        Next
+    Catch
+    End Try
+    Return activeDoc
+End Function
+
+Function GetSummaryPropSafe(doc As Document, propName As String) As String
+    Try
+        Dim pset As PropertySet = doc.PropertySets.Item("Inventor Summary Information")
+        Dim val As Object = pset.Item(propName).Value
+        If val Is Nothing Then Return ""
+        Return val.ToString()
+    Catch
+        Return ""
+    End Try
+End Function
+
+Function EscapeCsv(s As String) As String
+    If s Is Nothing Then Return ""
+    Dim t As String = s.Replace("""", """""")
+    If t.Contains(",") Or t.Contains("""") Or t.Contains(vbCr) Or t.Contains(vbLf) Then
+        t = """" & t & """"
+    End If
+    Return t
+End Function
